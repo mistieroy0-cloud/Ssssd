@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Friend - Super Realtime</title>
+    
+    <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-database.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-storage.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    
+    <style>
+        :root { --primary: #075E54; --accent: #25D366; }
+        body { margin: 0; font-family: sans-serif; background: #e5ddd5; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+        
+        .header { background: var(--primary); color: white; padding: 15px; display: flex; justify-content: space-between; align-items: center; }
+        .user-row { display: flex; align-items: center; padding: 15px; background: white; border-bottom: 1px solid #eee; cursor: pointer; }
+        .status-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-right: 5px; }
+        .online { background: var(--accent); }
+        .offline { background: #999; }
+
+        #chat-ui { display: none; position: fixed; inset: 0; background: #e5ddd5; z-index: 1000; flex-direction: column; }
+        .chat-body { flex: 1; overflow-y: auto; padding: 15px; display: flex; flex-direction: column; gap: 10px; }
+        .msg { padding: 10px; border-radius: 10px; max-width: 80%; }
+        .sent { align-self: flex-end; background: #dcf8c6; }
+        .received { align-self: flex-start; background: white; }
+        .msg img { width: 100%; border-radius: 8px; margin-top: 5px; }
+
+        /* Incoming Call UI */
+        #call-alert { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.9); z-index: 9999; flex-direction: column; align-items: center; justify-content: center; color: white; }
+        .call-btn { width: 70px; height: 70px; border-radius: 50%; border: none; font-size: 25px; margin: 20px; cursor: pointer; }
+    </style>
+</head>
+<body>
+
+    <audio id="ringtone" loop src="https://www.soundjay.com/phone/telephone-ring-03a.mp3"></audio>
+
+    <div id="login-ui" style="position:fixed; inset:0; background:white; z-index:10000; display:flex; flex-direction:column; align-items:center; justify-content:center;">
+        <h2>Friend App</h2>
+        <input type="text" id="user-name" placeholder="নাম..." style="padding:15px; width:70%; margin:20px; border-radius:10px; border:1px solid #ddd;">
+        <button onclick="login()" style="background:var(--primary); color:white; padding:15px 40px; border-radius:10px; font-weight:bold; border:none;">Login</button>
+    </div>
+
+    <div id="call-alert">
+        <h2 id="caller-info">Incoming Call...</h2>
+        <div style="display:flex;">
+            <button class="call-btn" style="background:var(--accent);" onclick="acceptCall()"><i class="fas fa-phone"></i></button>
+            <button class="call-btn" style="background:#ff3b30; transform:rotate(135deg);" onclick="rejectCall()"><i class="fas fa-phone"></i></button>
+        </div>
+    </div>
+
+    <div id="main-view" style="display:none; flex-direction:column; height:100vh;">
+        <div class="header"><b>Friend</b></div>
+        <div id="user-list" style="flex:1; overflow-y:auto; background:white;"></div>
+    </div>
+
+    <div id="chat-ui">
+        <div class="header">
+            <i class="fas fa-arrow-left" onclick="closeChat()"></i>
+            <span id="chat-title">Chat</span>
+            <i class="fas fa-phone-alt" onclick="startCall()"></i>
+        </div>
+        <div class="chat-body" id="chat-box"></div>
+        <div style="background:#f0f2f5; padding:10px; display:flex; align-items:center; gap:10px;">
+            <label for="img-send"><i class="fas fa-camera" style="font-size:24px; color:#555; cursor:pointer;"></i></label>
+            <input type="file" id="img-send" style="display:none" onchange="uploadPhoto(this)">
+            <input type="text" id="chat-input" placeholder="Type..." style="flex:1; padding:12px; border-radius:20px; border:none; outline:none;">
+            <button onclick="sendMsg()" style="border:none; background:none; color:var(--primary); font-size:22px;"><i class="fas fa-paper-plane"></i></button>
+        </div>
+    </div>
+
+    <script>
+        const firebaseConfig = {
+            apiKey: "AIzaSyATxne5IejhbvXQ4nRAI_ggfR1LzSrx1Fo",
+            authDomain: "sasta-bazaar-5a1f6.firebaseapp.com",
+            databaseURL: "https://sasta-bazaar-5a1f6-default-rtdb.firebaseio.com",
+            projectId: "sasta-bazaar-5a1f6",
+            storageBucket: "sasta-bazaar-5a1f6.appspot.com",
+            appId: "1:109171472455:web:e1a20952f4bcb56e0a5962"
+        };
+        firebase.initializeApp(firebaseConfig);
+        const db = firebase.database();
+        const storage = firebase.storage();
+
+        let myId = localStorage.getItem('u_id') || 'U' + Date.now();
+        localStorage.setItem('u_id', myId);
+        let currentTargetId = "";
+
+        function login() {
+            const name = document.getElementById('user-name').value;
+            if(!name) return alert("নাম দিন");
+            db.ref('users/' + myId).set({ id: myId, name: name, status: 'online' });
+            db.ref('users/' + myId).onDisconnect().update({ status: 'offline' });
+            
+            document.getElementById('login-ui').style.display = 'none';
+            document.getElementById('main-view').style.display = 'flex';
+            loadUsers();
+            listenForCalls();
+        }
+
+        function loadUsers() {
+            db.ref('users').on('value', snap => {
+                const list = document.getElementById('user-list'); list.innerHTML = '';
+                snap.forEach(c => {
+                    const u = c.val(); if(u.id === myId) return;
+                    list.innerHTML += `<div class="user-row" onclick="openChat('${u.id}', '${u.name}')">
+                        <div style="flex:1"><b>${u.name}</b><br><span class="status-dot ${u.status === 'online' ? 'online' : 'offline'}"></span><small>${u.status}</small></div>
+                        <i class="fas fa-phone-alt" style="color:var(--primary)"></i>
+                    </div>`;
+                });
+            });
+        }
+
+        function openChat(id, name) {
+            currentTargetId = id;
+            document.getElementById('chat-ui').style.display = 'flex';
+            document.getElementById('chat-title').innerText = name;
+            const chatKey = myId < id ? myId+'_'+id : id+'_'+myId;
+            db.ref('msgs/' + chatKey).on('value', snap => {
+                const box = document.getElementById('chat-box'); box.innerHTML = '';
+                snap.forEach(m => {
+                    const d = m.val();
+                    box.innerHTML += `<div class="msg ${d.s === myId ? 'sent' : 'received'}">${d.t ? d.t : `<img src="${d.i}">`}</div>`;
+                });
+                box.scrollTop = box.scrollHeight;
+            });
+        }
+
+        function sendMsg() {
+            const txt = document.getElementById('chat-input').value; if(!txt) return;
+            const chatKey = myId < currentTargetId ? myId+'_'+currentTargetId : currentTargetId+'_'+myId;
+            db.ref('msgs/' + chatKey).push({ s: myId, t: txt });
+            document.getElementById('chat-input').value = '';
+        }
+
+        function uploadPhoto(input) {
+            const file = input.files[0];
+            const ref = storage.ref('p/' + Date.now());
+            ref.put(file).then(s => s.ref.getDownloadURL()).then(url => {
+                const chatKey = myId < currentTargetId ? myId+'_'+currentTargetId : currentTargetId+'_'+myId;
+                db.ref('msgs/' + chatKey).push({ s: myId, i: url });
+            });
+        }
+
+        function startCall() {
+            db.ref('calls/' + currentTargetId).set({ from: myId, fromName: document.getElementById('user-name').value, status: 'ringing' });
+            alert("Calling...");
+        }
+
+        function listenForCalls() {
+            db.ref('calls/' + myId).on('value', snap => {
+                const c = snap.val();
+                if(c && c.status === 'ringing') {
+                    document.getElementById('call-alert').style.display = 'flex';
+                    document.getElementById('caller-info').innerText = c.fromName + " is calling...";
+                    document.getElementById('ringtone').play();
+                } else {
+                    document.getElementById('call-alert').style.display = 'none';
+                    document.getElementById('ringtone').pause();
+                }
+            });
+        }
+
+        function acceptCall() { db.ref('calls/' + myId).update({ status: 'connected' }); alert("Connected!"); }
+        function rejectCall() { db.ref('calls/' + myId).remove(); }
+        function closeChat() { document.getElementById('chat-ui').style.display = 'none'; }
+    </script>
+</body>
+</html>
